@@ -28,42 +28,93 @@ class AuditRequest(BaseModel):
     goals: dict[str, Any] = {}
 
 
-def parse_csv_summary(csv_text: str) -> dict[str, Any]:
+def analyze_csv(csv_text: str, goals: dict[str, Any]) -> dict[str, Any]:
     reader = csv.DictReader(io.StringIO(csv_text))
     rows = list(reader)
-    total_revenue = 0.0
-    total_cost = 0.0
-    numeric_cols = 0
 
-    for row in rows:
+    transactions: list[dict[str, Any]] = []
+    excluded: list[dict[str, Any]] = []
+    uncategorized: list[dict[str, Any]] = []
+    missing: list[str] = []
+
+    raw_total = 0.0
+    net_total = 0.0
+
+    for idx, row in enumerate(rows, start=1):
+        amount_val = 0.0
+        found_amount = False
+        category = ""
+
         for k, v in row.items():
-            if not v:
+            if not k or v is None:
                 continue
-            cleaned = v.replace("$", "").replace(",", "").strip()
-            try:
-                num = float(cleaned)
-            except ValueError:
-                continue
-            key_l = (k or "").lower()
-            if any(w in key_l for w in ("revenue", "sales", "amount", "total", "income")):
-                total_revenue += num
-                numeric_cols += 1
-            elif any(w in key_l for w in ("cost", "expense", "cogs", "labor", "material")):
-                total_cost += num
+            key_l = k.strip().lower()
+            val_s = str(v).strip()
+            if "category" in key_l or "type" in key_l:
+                category = val_s
+            if any(w in key_l for w in ("amount", "total", "revenue", "sales", "cost", "expense")):
+                cleaned = val_s.replace("$", "").replace(",", "").strip()
+                try:
+                    amount_val = float(cleaned)
+                    found_amount = True
+                except ValueError:
+                    pass
 
-    profit = total_revenue - total_cost
-    margin = (profit / total_revenue * 100.0) if total_revenue > 0 else 0.0
+        if not found_amount:
+            missing.append(f"Row {idx} missing numeric amount")
+
+        raw_total += amount_val
+        tx = {
+            "id": idx,
+            "category": category or "uncategorized",
+            "amount": round(amount_val, 2),
+            "raw": row,
+        }
+        transactions.append(tx)
+
+        if not category:
+            uncategorized.append(tx)
+
+    net_total = raw_total
+    target_margin = float(goals.get("margin", 0) or 0)
+    estimated_margin = round((net_total / raw_total * 100.0), 2) if raw_total else 0.0
+
+    leaks = []
+    if uncategorized:
+        leaks.append({
+            "type": "uncategorized_transactions",
+            "count": len(uncategorized),
+            "note": "Review uncategorized rows to confirm deductible or billable items.",
+        })
+    if estimated_margin < target_margin:
+        leaks.append({
+            "type": "margin_gap",
+            "targetMargin": target_margin,
+            "actualMargin": estimated_margin,
+            "gap": round(target_margin - estimated_margin, 2),
+        })
+
     return {
-        "row_count": len(rows),
-        "numeric_signals": numeric_cols,
-        "total_revenue": round(total_revenue, 2),
-        "total_cost": round(total_cost, 2),
-        "estimated_profit": round(profit, 2),
-        "estimated_margin_pct": round(margin, 2),
+        "transactions": transactions,
+        "excluded": excluded,
+        "rawTotal": round(raw_total, 2),
+        "netTotal": round(net_total, 2),
+        "uncategorized": uncategorized,
+        "missing": missing,
+        "leaks": leaks,
+        "margins": {
+            "target": target_margin,
+            "estimated": estimated_margin,
+            "gap": round(estimated_margin - target_margin, 2),
+        },
+        "ticket": {
+            "goal": goals.get("ticket"),
+            "rowCount": len(rows),
+        },
     }
 
 
-def build_pdf_bytes(summary: dict[str, Any], goals: dict[str, Any]) -> bytes:
+def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     pdf = FPDF()
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 16)
@@ -71,8 +122,13 @@ def build_pdf_bytes(summary: dict[str, Any], goals: dict[str, Any]) -> bytes:
 
     pdf.set_font("Helvetica", "", 11)
     pdf.ln(4)
-    for k, v in summary.items():
-        pdf.cell(0, 8, f"{k}: {v}", ln=True)
+    for key in ("rawTotal", "netTotal"):
+        pdf.cell(0, 8, f"{key}: {audit_data.get(key)}", ln=True)
+
+    margins = audit_data.get("margins", {})
+    pdf.cell(0, 8, f"margins: {margins}", ln=True)
+    pdf.cell(0, 8, f"transactions_count: {len(audit_data.get('transactions', []))}", ln=True)
+    pdf.cell(0, 8, f"leaks_count: {len(audit_data.get('leaks', []))}", ln=True)
 
     pdf.ln(4)
     pdf.set_font("Helvetica", "B", 12)
@@ -92,25 +148,13 @@ def health_check():
 
 @app.post("/audit", dependencies=[Depends(verify_token)])
 def run_audit(payload: AuditRequest):
-    summary = parse_csv_summary(payload.csv)
-    target_margin = float(payload.goals.get("margin", 0) or 0)
-    gap = round(summary["estimated_margin_pct"] - target_margin, 2)
-    return {
-        "status": "ok",
-        "summary": summary,
-        "goals": payload.goals,
-        "margin_gap_pct": gap,
-        "findings": [
-            f"Processed {summary['row_count']} CSV rows.",
-            f"Estimated margin is {summary['estimated_margin_pct']}% vs target {target_margin}%.",
-        ],
-    }
+    return analyze_csv(payload.csv, payload.goals)
 
 
 @app.post("/audit/pdf", dependencies=[Depends(verify_token)])
 def run_audit_pdf(payload: AuditRequest):
-    summary = parse_csv_summary(payload.csv)
-    pdf_bytes = build_pdf_bytes(summary, payload.goals)
+    audit_data = analyze_csv(payload.csv, payload.goals)
+    pdf_bytes = build_pdf_bytes(audit_data, payload.goals)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
