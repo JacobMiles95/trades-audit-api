@@ -114,28 +114,95 @@ def analyze_csv(csv_text: str, goals: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pdf_safe_text(value: Any) -> str:
+    text = str(value)
+    return text.encode("latin-1", errors="replace").decode("latin-1")
+
+
 def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    # Page 1: Executive Summary & Goals
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, "Trades Profit Compass - Audit Report", ln=True)
+    pdf.cell(0, 10, "Trades Profit Compass - Full Owner Report", ln=True)
 
-    pdf.set_font("Helvetica", "", 11)
-    pdf.ln(4)
-    for key in ("rawTotal", "netTotal"):
-        pdf.cell(0, 8, f"{key}: {audit_data.get(key)}", ln=True)
-
-    margins = audit_data.get("margins", {})
-    pdf.cell(0, 8, f"margins: {margins}", ln=True)
-    pdf.cell(0, 8, f"transactions_count: {len(audit_data.get('transactions', []))}", ln=True)
-    pdf.cell(0, 8, f"leaks_count: {len(audit_data.get('leaks', []))}", ln=True)
-
-    pdf.ln(4)
     pdf.set_font("Helvetica", "B", 12)
+    pdf.ln(2)
+    pdf.cell(0, 8, "Executive Summary", ln=True)
+    pdf.set_font("Helvetica", "", 11)
+    for key in ("rawTotal", "netTotal"):
+        pdf.cell(0, 7, _pdf_safe_text(f"{key}: {audit_data.get(key)}"), ln=True)
+    pdf.multi_cell(0, 7, _pdf_safe_text(f"margins: {audit_data.get('margins', {})}"))
+    pdf.multi_cell(0, 7, _pdf_safe_text(f"ticket: {audit_data.get('ticket', {})}"))
+
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.ln(4)
     pdf.cell(0, 8, "Goals", ln=True)
     pdf.set_font("Helvetica", "", 11)
-    for k, v in goals.items():
-        pdf.cell(0, 8, f"{k}: {v}", ln=True)
+    if goals:
+        for k, v in goals.items():
+            pdf.cell(0, 7, _pdf_safe_text(f"{k}: {v}"), ln=True)
+    else:
+        pdf.cell(0, 7, "No goals provided.", ln=True)
+
+    # Page 2: Money Leaks & 90-Day Action Plan
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 10, "Money Leaks & 90-Day Action Plan", ln=True)
+
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 8, "Detected Leaks", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    leaks = audit_data.get("leaks") or []
+    if leaks:
+        for leak in leaks:
+            pdf.multi_cell(0, 6, _pdf_safe_text(f"- {leak}"))
+    else:
+        pdf.cell(0, 6, "- No leaks flagged.", ln=True)
+
+    missing = audit_data.get("missing") or []
+    if missing:
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.cell(0, 8, "Missing / Incomplete Rows", ln=True)
+        pdf.set_font("Helvetica", "", 10)
+        for item in missing[:50]:
+            pdf.multi_cell(0, 6, _pdf_safe_text(f"- {item}"))
+
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 8, "90-Day Action Plan", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    plan_lines = [
+        "Days 1-30: Categorize unmapped transactions, verify material/supply costs, and confirm target margin.",
+        "Days 31-60: Raise quotes on low-margin jobs and tighten minimum ticket thresholds.",
+        "Days 61-90: Re-run CSV audit, track margin gap closure, and lock in quarterly pricing reviews.",
+    ]
+    for line in plan_lines:
+        pdf.multi_cell(0, 6, _pdf_safe_text(line))
+
+    # Page 3+: Transaction Evidence Appendix
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 10, "Appendix: Transaction Evidence", ln=True)
+
+    txs = audit_data.get("transactions") or []
+    excluded = audit_data.get("excluded") or []
+    uncategorized = audit_data.get("uncategorized") or []
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        7,
+        f"Transactions: {len(txs)} | Uncategorized: {len(uncategorized)} | Excluded: {len(excluded)}",
+        ln=True,
+    )
+    pdf.ln(2)
+
+    for tx in txs[:120]:
+        line = f"#{tx.get('id')} | {tx.get('category')} | {tx.get('amount')}"
+        pdf.multi_cell(0, 5.5, _pdf_safe_text(line))
 
     out = pdf.output()
     return bytes(out) if isinstance(out, (bytes, bytearray)) else out.encode("latin-1")
