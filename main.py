@@ -1,5 +1,3 @@
-import csv
-import io
 import os
 from typing import Any
 from fastapi import FastAPI, Depends, HTTPException, status
@@ -7,6 +5,8 @@ from fastapi.responses import Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from fpdf import FPDF
+
+from adapters import normalize_csv_rows
 
 app = FastAPI()
 security = HTTPBearer()
@@ -26,11 +26,16 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
 class AuditRequest(BaseModel):
     csv: str
     goals: dict[str, Any] = {}
+    source: str | None = None
 
 
-def analyze_csv(csv_text: str, goals: dict[str, Any]) -> dict[str, Any]:
-    reader = csv.DictReader(io.StringIO(csv_text))
-    rows = list(reader)
+def analyze_csv(
+    csv_text: str,
+    goals: dict[str, Any],
+    source_hint: str | None = None,
+) -> dict[str, Any]:
+    normalized = normalize_csv_rows(csv_text, source_hint=source_hint)
+    norm_rows = normalized["rows"]
 
     transactions: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
@@ -40,35 +45,24 @@ def analyze_csv(csv_text: str, goals: dict[str, Any]) -> dict[str, Any]:
     raw_total = 0.0
     net_total = 0.0
 
-    for idx, row in enumerate(rows, start=1):
-        amount_val = 0.0
-        found_amount = False
-        category = ""
+    for row in norm_rows:
+        idx = row["row_number"]
+        raw_row = row["raw"]
+        amount_val = row["amount"]
+        category = (row["category"] or "").strip()
 
-        for k, v in row.items():
-            if not k or v is None:
-                continue
-            key_l = k.strip().lower()
-            val_s = str(v).strip()
-            if "category" in key_l or "type" in key_l:
-                category = val_s
-            if any(w in key_l for w in ("amount", "total", "revenue", "sales", "cost", "expense")):
-                cleaned = val_s.replace("$", "").replace(",", "").strip()
-                try:
-                    amount_val = float(cleaned)
-                    found_amount = True
-                except ValueError:
-                    pass
-
-        if not found_amount:
+        if amount_val is None:
             missing.append(f"Row {idx} missing numeric amount")
+            numeric_amount = 0.0
+        else:
+            numeric_amount = float(amount_val)
 
-        raw_total += amount_val
+        raw_total += numeric_amount
         tx = {
             "id": idx,
             "category": category or "uncategorized",
-            "amount": round(amount_val, 2),
-            "raw": row,
+            "amount": round(numeric_amount, 2),
+            "raw": raw_row,
         }
         transactions.append(tx)
 
@@ -109,7 +103,9 @@ def analyze_csv(csv_text: str, goals: dict[str, Any]) -> dict[str, Any]:
         },
         "ticket": {
             "goal": goals.get("ticket"),
-            "rowCount": len(rows),
+            "rowCount": len(norm_rows),
+            "detectedSource": normalized["source"],
+            "skippedFooterRows": normalized["skipped_footer_rows"],
         },
     }
 
@@ -215,12 +211,12 @@ def health_check():
 
 @app.post("/audit", dependencies=[Depends(verify_token)])
 def run_audit(payload: AuditRequest):
-    return analyze_csv(payload.csv, payload.goals)
+    return analyze_csv(payload.csv, payload.goals, source_hint=payload.source)
 
 
 @app.post("/audit/pdf", dependencies=[Depends(verify_token)])
 def run_audit_pdf(payload: AuditRequest):
-    audit_data = analyze_csv(payload.csv, payload.goals)
+    audit_data = analyze_csv(payload.csv, payload.goals, source_hint=payload.source)
     pdf_bytes = build_pdf_bytes(audit_data, payload.goals)
     return Response(
         content=pdf_bytes,
