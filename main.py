@@ -13,6 +13,12 @@ security = HTTPBearer()
 
 API_TOKEN = os.getenv("AUDIT_API_TOKEN", "change-me-in-production")
 
+MARKETING_KEYWORDS = (
+    "ads", "ad spend", "lsa", "google ads", "facebook", "meta",
+    "instagram", "nextdoor", "yelp", "angi", "thumbtack", "marketing",
+    "billboard", "flyer", "yard sign", "mailer", "seo", "ppc",
+)
+
 
 def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
     if credentials.credentials != API_TOKEN:
@@ -110,16 +116,107 @@ def analyze_csv(
     }
 
 
+def calculate_roi_summary(
+    audit_data: dict[str, Any],
+    audit_fee: float = 350.0,
+    quarterly_fee: float = 300.0,
+    realization_rate: float = 0.15,
+) -> dict[str, Any]:
+    leaks = audit_data.get("leaks") or []
+    raw_exposure = 0.0
+    for leak in leaks:
+        if isinstance(leak, dict):
+            raw_exposure += float(leak.get("annualImpact") or leak.get("gap") or 0.0)
+
+    estimated_annual_recovery = round(raw_exposure * realization_rate, 2)
+    monthly_recovery = round(estimated_annual_recovery / 12.0, 2)
+
+    payback_days = (
+        round((audit_fee / monthly_recovery) * 30.0, 1)
+        if monthly_recovery > 0
+        else None
+    )
+    audit_roi_multiple = (
+        round((estimated_annual_recovery - audit_fee) / audit_fee, 1)
+        if audit_fee > 0
+        else 0.0
+    )
+
+    year1_total_cost = round(audit_fee + (quarterly_fee * 3), 2)
+    year1_net_after_quarterly = round(estimated_annual_recovery - year1_total_cost, 2)
+
+    return {
+        "auditFee": audit_fee,
+        "realizationRatePct": round(realization_rate * 100, 1),
+        "estimatedAnnualRecovery": estimated_annual_recovery,
+        "estimatedMonthlyRecovery": monthly_recovery,
+        "paybackDaysEstimate": payback_days,
+        "auditRoiMultiple": audit_roi_multiple,
+        "quarterlyConversion": {
+            "quarterlyFee": quarterly_fee,
+            "year1TotalCostWithAudit": year1_total_cost,
+            "year1NetBenefit": year1_net_after_quarterly,
+        },
+    }
+
+
+def summarize_marketing_spend(
+    transactions: list[dict[str, Any]],
+    completed_jobs: int = 0,
+) -> dict[str, Any]:
+    ad_spend = 0.0
+    revenue = 0.0
+    channel_totals: dict[str, float] = {}
+    marketing_rows = 0
+
+    for tx in transactions:
+        cat = str(tx.get("category") or "").lower()
+        raw = tx.get("raw") or {}
+        blob = f"{cat} {' '.join(str(v).lower() for v in raw.values() if v is not None)}"
+        amt = float(tx.get("amount") or 0.0)
+
+        if any(k in blob for k in MARKETING_KEYWORDS):
+            spend = abs(amt)
+            ad_spend += spend
+            marketing_rows += 1
+            matched_key = next((k for k in MARKETING_KEYWORDS if k in blob), "other_marketing")
+            channel_totals[matched_key] = round(channel_totals.get(matched_key, 0.0) + spend, 2)
+        elif amt > 0:
+            revenue += amt
+
+    mer = round(revenue / ad_spend, 2) if ad_spend > 0 else None
+    cost_per_job = round(ad_spend / completed_jobs, 2) if completed_jobs > 0 else None
+
+    flags = []
+    if ad_spend > 0 and revenue == 0:
+        flags.append("Marketing spend detected with no matched revenue rows in export.")
+    if mer is not None and mer < 4.0:
+        flags.append("Low MER (<4.0x): tighten targeting or audit low-margin jobs before scaling ads.")
+
+    return {
+        "adSpend": round(ad_spend, 2),
+        "marketingRowCount": marketing_rows,
+        "mer": mer,
+        "costPerJob": cost_per_job,
+        "byChannel": channel_totals,
+        "flags": flags,
+    }
+
+
 def _pdf_safe_text(value: Any) -> str:
     text = str(value)
     return text.encode("latin-1", errors="replace").decode("latin-1")
 
 
 def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
+    txs = audit_data.get("transactions") or []
+    roi = calculate_roi_summary(audit_data)
+    marketing = summarize_marketing_spend(txs, completed_jobs=len(txs))
+
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    # Page 1: Executive Summary & Goals
+    # Page 1: Executive Summary, Goals & Client ROI Snapshot
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 16)
     pdf.cell(0, 10, "Trades Profit Compass - Full Owner Report", ln=True)
@@ -143,11 +240,71 @@ def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     else:
         pdf.cell(0, 7, "No goals provided.", ln=True)
 
-    # Page 2: Money Leaks & 90-Day Action Plan
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.ln(4)
+    pdf.cell(0, 8, "Client ROI & Payback Calculator", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    payback = (
+        f"{roi['paybackDaysEstimate']} days"
+        if roi["paybackDaysEstimate"] is not None
+        else "N/A (no quantified exposure in export)"
+    )
+    pdf.cell(0, 6.5, _pdf_safe_text(f"Standard Audit Fee: ${roi['auditFee']:,.2f}"), ln=True)
+    pdf.cell(
+        0,
+        6.5,
+        _pdf_safe_text(
+            f"Conservative Recovery ({roi['realizationRatePct']}%): "
+            f"${roi['estimatedAnnualRecovery']:,.2f}/yr (${roi['estimatedMonthlyRecovery']:,.2f}/mo)"
+        ),
+        ln=True,
+    )
+    pdf.cell(
+        0,
+        6.5,
+        _pdf_safe_text(f"Estimated Payback Period: {payback} | Year 1 Audit ROI: {roi['auditRoiMultiple']}x"),
+        ln=True,
+    )
+    qc = roi["quarterlyConversion"]
+    pdf.cell(
+        0,
+        6.5,
+        _pdf_safe_text(
+            f"Quarterly Plan (${qc['quarterlyFee']:,.2f}/qtr): "
+            f"Year 1 Cost ${qc['year1TotalCostWithAudit']:,.2f} | Net Benefit ${qc['year1NetBenefit']:,.2f}"
+        ),
+        ln=True,
+    )
+
+    # Page 2: Marketing & Ad-Spend Tracking, Money Leaks & 90-Day Action Plan
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 10, "Money Leaks & 90-Day Action Plan", ln=True)
+    pdf.cell(0, 10, "Marketing, Leaks & 90-Day Action Plan", ln=True)
 
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 8, "Marketing & Ad-Spend Tracking", ln=True)
+    pdf.set_font("Helvetica", "", 10)
+    mer_str = f"{marketing['mer']}x" if marketing["mer"] is not None else "N/A"
+    cpj_str = f"${marketing['costPerJob']:,.2f}" if marketing["costPerJob"] is not None else "N/A"
+    pdf.cell(
+        0,
+        6.5,
+        _pdf_safe_text(
+            f"Ad Spend: ${marketing['adSpend']:,.2f} ({marketing['marketingRowCount']} rows) | "
+            f"MER: {mer_str} | Cost/Job: {cpj_str}"
+        ),
+        ln=True,
+    )
+    by_channel = marketing.get("byChannel") or {}
+    if by_channel:
+        for ch, amt in by_channel.items():
+            pdf.cell(0, 6, _pdf_safe_text(f"  - {ch}: ${amt:,.2f}"), ln=True)
+    else:
+        pdf.cell(0, 6, "  - No marketing/ad-spend rows matched keywords.", ln=True)
+    for flag in marketing.get("flags") or []:
+        pdf.multi_cell(0, 6, _pdf_safe_text(f"  ! {flag}"))
+
+    pdf.ln(3)
     pdf.set_font("Helvetica", "B", 11)
     pdf.cell(0, 8, "Detected Leaks", ln=True)
     pdf.set_font("Helvetica", "", 10)
@@ -184,7 +341,6 @@ def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     pdf.set_font("Helvetica", "B", 14)
     pdf.cell(0, 10, "Appendix: Transaction Evidence", ln=True)
 
-    txs = audit_data.get("transactions") or []
     excluded = audit_data.get("excluded") or []
     uncategorized = audit_data.get("uncategorized") or []
     pdf.set_font("Helvetica", "", 10)
