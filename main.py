@@ -208,6 +208,12 @@ def _pdf_safe_text(value: Any) -> str:
     return text.encode("latin-1", errors="replace").decode("latin-1")
 
 
+def _write_wrapped(pdf: FPDF, text: str, h: float = 6.5) -> None:
+    pdf.set_x(pdf.l_margin)
+    usable_w = max(40.0, pdf.w - pdf.l_margin - pdf.r_margin)
+    pdf.multi_cell(usable_w, h, _pdf_safe_text(text), new_x="LMARGIN", new_y="NEXT")
+
+
 def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     txs = audit_data.get("transactions") or []
     roi = calculate_roi_summary(audit_data)
@@ -219,114 +225,104 @@ def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
     # Page 1: Executive Summary, Goals & Client ROI Snapshot
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, "Trades Profit Compass - Full Owner Report", ln=True)
+    _write_wrapped(pdf, "Trades Profit Compass - Full Owner Report", h=10)
 
     pdf.set_font("Helvetica", "B", 12)
     pdf.ln(2)
-    pdf.cell(0, 8, "Executive Summary", ln=True)
+    _write_wrapped(pdf, "Executive Summary", h=8)
     pdf.set_font("Helvetica", "", 11)
     for key in ("rawTotal", "netTotal"):
-        pdf.cell(0, 7, _pdf_safe_text(f"{key}: {audit_data.get(key)}"), ln=True)
-    pdf.multi_cell(0, 7, _pdf_safe_text(f"margins: {audit_data.get('margins', {})}"))
-    pdf.multi_cell(0, 7, _pdf_safe_text(f"ticket: {audit_data.get('ticket', {})}"))
+        _write_wrapped(pdf, f"{key}: {audit_data.get(key)}", h=7)
+    _write_wrapped(pdf, f"margins: {audit_data.get('margins', {})}", h=7)
+    _write_wrapped(pdf, f"ticket: {audit_data.get('ticket', {})}", h=7)
 
     pdf.set_font("Helvetica", "B", 12)
     pdf.ln(4)
-    pdf.cell(0, 8, "Goals", ln=True)
+    _write_wrapped(pdf, "Goals", h=8)
     pdf.set_font("Helvetica", "", 11)
     if goals:
         for k, v in goals.items():
-            pdf.cell(0, 7, _pdf_safe_text(f"{k}: {v}"), ln=True)
+            _write_wrapped(pdf, f"{k}: {v}", h=7)
     else:
-        pdf.cell(0, 7, "No goals provided.", ln=True)
+        _write_wrapped(pdf, "No goals provided.", h=7)
 
     pdf.set_font("Helvetica", "B", 12)
     pdf.ln(4)
-    pdf.cell(0, 8, "Client ROI & Payback Calculator", ln=True)
+    _write_wrapped(pdf, "Client ROI & Payback Calculator", h=8)
     pdf.set_font("Helvetica", "", 10)
     payback = (
         f"{roi['paybackDaysEstimate']} days"
         if roi["paybackDaysEstimate"] is not None
         else "N/A (no quantified exposure in export)"
     )
-    pdf.cell(0, 6.5, _pdf_safe_text(f"Standard Audit Fee: ${roi['auditFee']:,.2f}"), ln=True)
-    pdf.cell(
-        0,
-        6.5,
-        _pdf_safe_text(
-            f"Conservative Recovery ({roi['realizationRatePct']}%): "
-            f"${roi['estimatedAnnualRecovery']:,.2f}/yr (${roi['estimatedMonthlyRecovery']:,.2f}/mo)"
-        ),
-        ln=True,
+    _write_wrapped(pdf, f"Standard Audit Fee: ${roi['auditFee']:,.2f}", h=6.5)
+    _write_wrapped(
+        pdf,
+        f"Conservative Recovery ({roi['realizationRatePct']}%): "
+        f"${roi['estimatedAnnualRecovery']:,.2f}/yr (${roi['estimatedMonthlyRecovery']:,.2f}/mo)",
+        h=6.5,
     )
-    pdf.cell(
-        0,
-        6.5,
-        _pdf_safe_text(f"Estimated Payback Period: {payback} | Year 1 Audit ROI: {roi['auditRoiMultiple']}x"),
-        ln=True,
+    _write_wrapped(
+        pdf,
+        f"Estimated Payback Period: {payback} | Year 1 Audit ROI: {roi['auditRoiMultiple']}x",
+        h=6.5,
     )
     qc = roi["quarterlyConversion"]
-    pdf.cell(
-        0,
-        6.5,
-        _pdf_safe_text(
-            f"Quarterly Plan (${qc['quarterlyFee']:,.2f}/qtr): "
-            f"Year 1 Cost ${qc['year1TotalCostWithAudit']:,.2f} | Net Benefit ${qc['year1NetBenefit']:,.2f}"
-        ),
-        ln=True,
+    _write_wrapped(
+        pdf,
+        f"Quarterly Plan (${qc['quarterlyFee']:,.2f}/qtr): "
+        f"Year 1 Cost ${qc['year1TotalCostWithAudit']:,.2f} | Net Benefit ${qc['year1NetBenefit']:,.2f}",
+        h=6.5,
     )
 
     # Page 2: Marketing & Ad-Spend Tracking, Money Leaks & 90-Day Action Plan
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 10, "Marketing, Leaks & 90-Day Action Plan", ln=True)
+    _write_wrapped(pdf, "Marketing, Leaks & 90-Day Action Plan", h=10)
 
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 8, "Marketing & Ad-Spend Tracking", ln=True)
+    _write_wrapped(pdf, "Marketing & Ad-Spend Tracking", h=8)
     pdf.set_font("Helvetica", "", 10)
     mer_str = f"{marketing['mer']}x" if marketing["mer"] is not None else "N/A"
     cpj_str = f"${marketing['costPerJob']:,.2f}" if marketing["costPerJob"] is not None else "N/A"
-    pdf.cell(
-        0,
-        6.5,
-        _pdf_safe_text(
-            f"Ad Spend: ${marketing['adSpend']:,.2f} ({marketing['marketingRowCount']} rows) | "
-            f"MER: {mer_str} | Cost/Job: {cpj_str}"
-        ),
-        ln=True,
+    _write_wrapped(
+        pdf,
+        f"Ad Spend: ${marketing['adSpend']:,.2f} ({marketing['marketingRowCount']} rows) | "
+        f"MER: {mer_str} | Cost/Job: {cpj_str}",
+        h=6.5,
     )
     by_channel = marketing.get("byChannel") or {}
     if by_channel:
         for ch, amt in by_channel.items():
-            pdf.cell(0, 6, _pdf_safe_text(f"  - {ch}: ${amt:,.2f}"), ln=True)
+            _write_wrapped(pdf, f"  - {ch}: ${amt:,.2f}", h=6)
     else:
-        pdf.cell(0, 6, "  - No marketing/ad-spend rows matched keywords.", ln=True)
+        _write_wrapped(pdf, "  - No marketing/ad-spend rows matched keywords.", h=6)
     for flag in marketing.get("flags") or []:
-        pdf.multi_cell(0, 6, _pdf_safe_text(f"  ! {flag}"))
+        _write_wrapped(pdf, f"  ! {flag}", h=6)
 
     pdf.ln(3)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 8, "Detected Leaks", ln=True)
+    _write_wrapped(pdf, "Detected Leaks", h=8)
     pdf.set_font("Helvetica", "", 10)
     leaks = audit_data.get("leaks") or []
     if leaks:
         for leak in leaks:
-            pdf.multi_cell(0, 6, _pdf_safe_text(f"- {leak}"))
+            _write_wrapped(pdf, f"- {leak}", h=6)
     else:
-        pdf.cell(0, 6, "- No leaks flagged.", ln=True)
+        _write_wrapped(pdf, "- No leaks flagged.", h=6)
 
     missing = audit_data.get("missing") or []
     if missing:
         pdf.ln(3)
         pdf.set_font("Helvetica", "B", 11)
-        pdf.cell(0, 8, "Missing / Incomplete Rows", ln=True)
+        _write_wrapped(pdf, "Missing / Incomplete Rows", h=8)
         pdf.set_font("Helvetica", "", 10)
         for item in missing[:50]:
-            pdf.multi_cell(0, 6, _pdf_safe_text(f"- {item}"))
+            _write_wrapped(pdf, f"- {item}", h=6)
 
     pdf.ln(4)
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 8, "90-Day Action Plan", ln=True)
+    _write_wrapped(pdf, "90-Day Action Plan", h=8)
     pdf.set_font("Helvetica", "", 10)
     plan_lines = [
         "Days 1-30: Categorize unmapped transactions, verify material/supply costs, and confirm target margin.",
@@ -334,30 +330,31 @@ def build_pdf_bytes(audit_data: dict[str, Any], goals: dict[str, Any]) -> bytes:
         "Days 61-90: Re-run CSV audit, track margin gap closure, and lock in quarterly pricing reviews.",
     ]
     for line in plan_lines:
-        pdf.multi_cell(0, 6, _pdf_safe_text(line))
+        _write_wrapped(pdf, line, h=6)
 
     # Page 3+: Transaction Evidence Appendix
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 10, "Appendix: Transaction Evidence", ln=True)
+    _write_wrapped(pdf, "Appendix: Transaction Evidence", h=10)
 
     excluded = audit_data.get("excluded") or []
     uncategorized = audit_data.get("uncategorized") or []
     pdf.set_font("Helvetica", "", 10)
-    pdf.cell(
-        0,
-        7,
+    _write_wrapped(
+        pdf,
         f"Transactions: {len(txs)} | Uncategorized: {len(uncategorized)} | Excluded: {len(excluded)}",
-        ln=True,
+        h=7,
     )
     pdf.ln(2)
 
     for tx in txs[:120]:
         line = f"#{tx.get('id')} | {tx.get('category')} | {tx.get('amount')}"
-        pdf.multi_cell(0, 5.5, _pdf_safe_text(line))
+        _write_wrapped(pdf, line, h=5.5)
 
-    out = pdf.output()
-    return bytes(out) if isinstance(out, (bytes, bytearray)) else out.encode("latin-1")
+    raw_out = pdf.output()
+    if isinstance(raw_out, (bytes, bytearray)):
+        return bytes(raw_out)
+    return str(raw_out).encode("latin-1", errors="replace")
 
 
 @app.get("/health")
@@ -372,10 +369,17 @@ def run_audit(payload: AuditRequest):
 
 @app.post("/audit/pdf", dependencies=[Depends(verify_token)])
 def run_audit_pdf(payload: AuditRequest):
-    audit_data = analyze_csv(payload.csv, payload.goals, source_hint=payload.source)
-    pdf_bytes = build_pdf_bytes(audit_data, payload.goals)
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="audit-report.pdf"'},
-    )
+    try:
+        audit_data = analyze_csv(payload.csv, payload.goals, source_hint=payload.source)
+        pdf_bytes = build_pdf_bytes(audit_data, payload.goals)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="audit-report.pdf"'},
+        )
+    except Exception as exc:
+        print("PDF_EXPORT_ERROR:", repr(exc))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"PDF generation failed: {type(exc).__name__}: {exc}",
+        )
